@@ -336,10 +336,10 @@
             <div class="ctl-group">
               <h3>Edge cleanup</h3>
               <div class="refine">
-                <input type="range" id="refineRange" min="0" max="100" value="18" step="1" aria-label="Edge cleanup strength" />
-                <output id="refineVal" for="refineRange">18</output>
+                <input type="range" id="refineRange" min="0" max="100" value="35" step="1" aria-label="Edge cleanup strength" />
+                <output id="refineVal" for="refineRange">35</output>
               </div>
-              <p style="margin:6px 0 0;color:var(--ink-2);font-size:.9rem">Tightens fuzzy edges and stray halo pixels around hair and fur. Turn it down if fine detail disappears.</p>
+              <p style="margin:6px 0 0;color:var(--ink-2);font-size:.9rem">Sharpens the cut line: boosts edge contrast, strips stray halo and fringe pixels, and lightly feathers only the edge itself so hair and fur stay clean — not blurry, not jagged. Turn it up for a crisper edge, down if fine strands disappear.</p>
             </div>
           </div>
 
@@ -369,7 +369,7 @@
         <p class="lede">Most background removers upload your photo to a server and charge you for the download. This one doesn't — the AI model runs on your own device.</p>
         <div class="steps">
           <div class="step"><span class="n">01</span><h3>Add a photo</h3><p>Drag, paste or browse. People, pets, products, logos — anything with a clear subject works best.</p></div>
-          <div class="step"><span class="n">02</span><h3>AI cuts it out</h3><p>The BRIA RMBG-1.4 model downloads once (~42 MB), then traces your subject pixel by pixel, right in this tab. Nothing is uploaded, ever.</p></div>
+          <div class="step"><span class="n">02</span><h3>AI cuts it out</h3><p>The BRIA RMBG-1.4 model downloads once (~42 MB), then runs at its full 1024 × 1024 quality in this tab. The mask is upscaled back to your photo's full size and edge-refined, so hair and fine edges stay sharp. Nothing is uploaded, ever.</p></div>
           <div class="step"><span class="n">03</span><h3>Download full size</h3><p>Keep it transparent, drop it on a clean white background, or blur the original backdrop. Full resolution, no watermark.</p></div>
         </div>
       </section>
@@ -396,11 +396,11 @@
         </details>
         <details>
           <summary>Why did the first photo take longer?</summary>
-          <div class="a"><p>The first run downloads the ~42 MB AI model. After that it's cached, and each photo usually takes 2–8 seconds depending on your device. Older phones are slower — give them a moment.</p></div>
+          <div class="a"><p>The first run downloads the ~42 MB AI model. After that it's cached, and each photo usually takes a few seconds depending on your device. The model runs at its highest quality setting (1024 × 1024) and the edge refinement works at full resolution, so large photos on older phones can take a little longer. Give them a moment.</p></div>
         </details>
         <details>
           <summary>How good are the edges on hair and fur?</summary>
-          <div class="a"><p>Very good on clear subjects, and the Edge cleanup slider helps with halos. Like every AI remover, wispy hair against a busy, similar-coloured background can lose a little detail — a plainer background in the original photo gives the cleanest cut.</p></div>
+          <div class="a"><p>Edges are refined at full resolution: the AI mask is upscaled with high-quality interpolation, edge contrast and fringe cleanup remove the grey halo most removers leave behind, and a light feather is applied only along the cut line so strands don't look jagged. Use the Edge cleanup slider for a crisper cut, and turn it down if very fine strands start to disappear. Like every AI remover, wispy hair against a busy, similar-coloured background can still lose a little detail — a plainer background in the original photo gives the cleanest cut.</p></div>
         </details>
         <details>
           <summary>Which formats can I use?</summary>
@@ -554,8 +554,12 @@
 
       /* ---------------- AI inference ---------------- */
       function preprocess(origCanvas){
+        // RMBG-1.4's highest-quality input is 1024x1024 — always feed it the
+        // full size (never a smaller preview), with high-quality resampling
+        // so fine detail like hair survives the resize into the model.
         var c = document.createElement("canvas"); c.width = MODEL_SIZE; c.height = MODEL_SIZE;
         var ctx = c.getContext("2d", { willReadFrequently: true });
+        ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = "high";
         ctx.drawImage(origCanvas, 0, 0, MODEL_SIZE, MODEL_SIZE);
         var data = ctx.getImageData(0, 0, MODEL_SIZE, MODEL_SIZE).data;
         var plane = MODEL_SIZE * MODEL_SIZE;
@@ -594,28 +598,108 @@
           imgData.data[p] = 0; imgData.data[p+1] = 0; imgData.data[p+2] = 0; imgData.data[p+3] = a;
         }
         sctx.putImageData(imgData, 0, 0);
-        var big = document.createElement("canvas"); big.width = w; big.height = h;
-        var bctx = big.getContext("2d", { willReadFrequently: true });
-        bctx.imageSmoothingEnabled = true; bctx.imageSmoothingQuality = "high";
-        bctx.drawImage(small, 0, 0, w, h);
+        // Upscale the 1024x1024 mask back to the photo's full resolution in
+        // progressive steps (at most ~2x per step) with high-quality
+        // smoothing. A single big jump interpolates poorly and leaves edges
+        // blurry or stair-stepped; stepping keeps the cut line smooth and
+        // preserves thin strands the model did find.
+        var cur = small, curW = MODEL_SIZE, curH = MODEL_SIZE;
+        if(w !== MODEL_SIZE || h !== MODEL_SIZE){
+          var firstW = Math.min(w, MODEL_SIZE);
+          var firstH = Math.max(1, Math.round(firstW * h / w));
+          if(w <= MODEL_SIZE){ firstW = w; firstH = h; }
+          var step = document.createElement("canvas"); step.width = firstW; step.height = firstH;
+          var stx = step.getContext("2d");
+          stx.imageSmoothingEnabled = true; stx.imageSmoothingQuality = "high";
+          stx.drawImage(cur, 0, 0, firstW, firstH);
+          cur = step; curW = firstW; curH = firstH;
+          while(curW < w || curH < h){
+            var nextW = Math.min(w, curW * 2);
+            var nextH = nextW === w ? h : Math.min(h, Math.max(curH + 1, Math.round(nextW * h / w)));
+            var nxt = document.createElement("canvas"); nxt.width = nextW; nxt.height = nextH;
+            var nctx = nxt.getContext("2d");
+            nctx.imageSmoothingEnabled = true; nctx.imageSmoothingQuality = "high";
+            nctx.drawImage(cur, 0, 0, nextW, nextH);
+            cur = nxt; curW = nextW; curH = nextH;
+          }
+        }
+        var bctx = cur.getContext("2d", { willReadFrequently: true });
         var bd = bctx.getImageData(0, 0, w, h).data;
         var mask = new Uint8ClampedArray(w * h);
         for(i = 0; i < w * h; i++) mask[i] = bd[i * 4 + 3];
         return mask;
       }
 
-      function applyRefine(mask, strength){
-        // strength 0..100 -> contrast curve around 0.5; 0 = untouched
+      function applyRefine(mask, strength, w, h){
+        // Edge refinement at full resolution. strength 0..100; 0 = untouched.
+        // 1) Contrast + threshold cleanup: steepens the alpha ramp across the
+        //    cut line and remaps the faint fringe band (the grey halo) away,
+        //    using a smoothstep so semi-transparent hair pixels survive
+        //    instead of being hard-clipped.
+        // 2) Light feather on the edge band only: a small [1,2,1] blur is
+        //    blended in just where the alpha is transitioning or steps
+        //    sharply between neighbours. Solid subject and clear background
+        //    are left untouched, so edges lose their jagged stair-steps
+        //    without going soft overall.
         if(!strength) return mask;
-        var k = 1 + (strength / 100) * 2.2; // 1 .. 3.2
-        var out = new Uint8ClampedArray(mask.length);
-        for(var i = 0; i < mask.length; i++){
+        var s = strength / 100;
+        var k = 1 + s * 4.5;                    // contrast 1 .. 5.5 (was max 3.2)
+        var low = 0.02 + s * 0.16;              // fringe floor: up to 0.18 removed
+        var high = 1 - (0.02 + s * 0.10);       // solid ceiling: down to 0.88
+        var span = high - low;
+        var n = mask.length, i;
+        var out = new Uint8ClampedArray(n);
+        for(i = 0; i < n; i++){
           var a = mask[i] / 255;
           a = (a - 0.5) * k + 0.5;
-          if(a < 0) a = 0; if(a > 1) a = 1;
+          if(a <= low) a = 0;
+          else if(a >= high) a = 1;
+          else {
+            var t = (a - low) / span;
+            a = t * t * (3 - 2 * t); // smoothstep
+          }
           out[i] = Math.round(a * 255);
         }
-        return out;
+        if(!w || !h || w < 3 || h < 3) return out;
+
+        // Separable [1,2,1] blur of the cleaned mask.
+        var tmp = new Float32Array(n), blur = new Float32Array(n);
+        var x, y, idx;
+        for(y = 0; y < h; y++){
+          var row = y * w;
+          for(x = 0; x < w; x++){
+            idx = row + x;
+            var xm = x > 0 ? out[idx - 1] : out[idx];
+            var xp = x < w - 1 ? out[idx + 1] : out[idx];
+            tmp[idx] = (xm + 2 * out[idx] + xp) * 0.25;
+          }
+        }
+        for(y = 0; y < h; y++){
+          var rowY = y * w;
+          var rowU = (y > 0 ? y - 1 : y) * w;
+          var rowD = (y < h - 1 ? y + 1 : y) * w;
+          for(x = 0; x < w; x++){
+            blur[rowY + x] = (tmp[rowU + x] + 2 * tmp[rowY + x] + tmp[rowD + x]) * 0.25;
+          }
+        }
+        // Blend the blur in only on the edge band.
+        var feather = 0.3 + s * 0.45; // 0.3 .. 0.75 of the blurred value
+        var finalMask = new Uint8ClampedArray(n);
+        for(y = 0; y < h; y++){
+          var row2 = y * w;
+          for(x = 0; x < w; x++){
+            idx = row2 + x;
+            var v = out[idx];
+            var isEdge = (v > 0 && v < 255);
+            if(!isEdge && x > 0 && x < w - 1 && y > 0 && y < h - 1){
+              // solid pixel sitting on a hard step is part of the edge too
+              var d = Math.abs(out[idx - 1] - out[idx + 1]) + Math.abs(out[idx - w] - out[idx + w]);
+              isEdge = d > 60;
+            }
+            finalMask[idx] = isEdge ? Math.round(v + (blur[idx] - v) * feather) : v;
+          }
+        }
+        return finalMask;
       }
 
       function buildCutout(origCanvas, mask){
@@ -677,7 +761,7 @@
 
       function currentCutout(){
         if(!current) return null;
-        var mask = applyRefine(current.rawMask, parseInt(refineRange.value, 10) || 0);
+        var mask = applyRefine(current.rawMask, parseInt(refineRange.value, 10) || 0, current.w, current.h);
         // rebuild from a pristine copy of the original each time
         var copy = document.createElement("canvas"); copy.width = current.w; copy.height = current.h;
         copy.getContext("2d").drawImage(current.origCanvas, 0, 0);
@@ -722,7 +806,9 @@
       function scaledCanvas(src, w, h){
         if(src.width === w && src.height === h) return src;
         var c = document.createElement("canvas"); c.width = w; c.height = h;
-        c.getContext("2d").drawImage(src, 0, 0, w, h);
+        var ctx = c.getContext("2d");
+        ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = "high";
+        ctx.drawImage(src, 0, 0, w, h);
         return c;
       }
 
@@ -755,9 +841,17 @@
         bgMode = customColor.value;
         renderPreview();
       });
+      // Refining runs over every pixel at full resolution, so coalesce a
+      // drag's burst of input events into one render per animation frame.
+      var refineRenderQueued = false;
       refineRange.addEventListener("input", function(){
         refineVal.textContent = refineRange.value;
-        renderPreview();
+        if(refineRenderQueued) return;
+        refineRenderQueued = true;
+        requestAnimationFrame(function(){
+          refineRenderQueued = false;
+          renderPreview();
+        });
       });
       compareRange.addEventListener("input", renderPreview);
 
@@ -837,7 +931,7 @@
       function downloadResult(result, mode){
         var copy = document.createElement("canvas"); copy.width = result.w; copy.height = result.h;
         copy.getContext("2d").drawImage(result.origCanvas, 0, 0);
-        var mask = applyRefine(result.rawMask, parseInt(refineRange.value, 10) || 0);
+        var mask = applyRefine(result.rawMask, parseInt(refineRange.value, 10) || 0, result.w, result.h);
         var cut = buildCutout(copy, mask);
         var out = document.createElement("canvas");
         drawComposite(out, result.w, result.h, cut, result.origCanvas, mode, 22);
@@ -860,7 +954,7 @@
         done.forEach(function(q){
           var copy = document.createElement("canvas"); copy.width = q.result.w; copy.height = q.result.h;
           copy.getContext("2d").drawImage(q.result.origCanvas, 0, 0);
-          var mask = applyRefine(q.result.rawMask, parseInt(refineRange.value, 10) || 0);
+          var mask = applyRefine(q.result.rawMask, parseInt(refineRange.value, 10) || 0, q.result.w, q.result.h);
           var cut = buildCutout(copy, mask);
           var out = document.createElement("canvas");
           drawComposite(out, q.result.w, q.result.h, cut, q.result.origCanvas, bgMode, 22);
